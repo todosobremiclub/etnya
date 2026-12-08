@@ -685,7 +685,10 @@ table.agenda td.slot + td.slot,
   };
 
   // === Límite de agenda (configurable) ===
-  const MAX_FECHA_AGENDA = '2026-12-31';
+  // Siempre hasta el 31/12 del año siguiente (se corre solo cada año).
+  // El backend (scripts/extenderAgenda.js) extiende las clases fijas
+  // automáticamente hasta esta misma fecha.
+  const MAX_FECHA_AGENDA = `${new Date().getFullYear() + 1}-12-31`;
 
   // Evita corrimientos por UTC (GMT-3) al comparar/iterar por fechas "YYYY-MM-DD"
   function parseISODateLocal(iso){
@@ -2187,10 +2190,16 @@ const nota   = (elNota   ? elNota.value   : '').trim();
       .filter(c => patronesAEliminar.includes(groupKey(dowNumFromYMD(c.fecha), c.hora, c.sede)))
       .map(c => c.id);
 
-    // 4) a insertar
+    // 4) a insertar (sin duplicar las clases que ya tiene en ese mismo horario)
+    const existentes = new Set(
+      clasesAlumnoActual
+        .filter(c => !idsAEliminar.includes(c.id))
+        .map(c => `${c.fecha}|${c.hora}|${c.sede}`)
+    );
     const clasesNuevas = [];
     for (const p of nuevos){
       for (const f of fechasHastaFinDeAnio(p.dow)){
+        if (existentes.has(`${f}|${p.hora}|${p.sede}`)) continue;
         clasesNuevas.push({ fecha:f, hora:p.hora, sede:p.sede });
       }
     }

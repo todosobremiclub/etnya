@@ -85,6 +85,9 @@ require('./scripts/recordatorios').iniciarRecordatorios();
 // ===== Aviso push a las socias en mora (día 11) =====
 require('./scripts/avisosPago').iniciarAvisosPago();
 
+// ===== Extensión automática de la agenda (clases fijas hasta el 31/12 del año siguiente) =====
+require('./scripts/extenderAgenda').iniciarExtensionAgenda();
+
 // ===== Middlewares =====
 app.use(cors());
 app.use(express.json());
