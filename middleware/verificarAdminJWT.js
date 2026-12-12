@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
+const SECRET = process.env.JWT_ADMIN_SECRET;
 
 module.exports = function verificarAdminJWT(req, res, next) {
   const auth = req.headers.authorization || '';

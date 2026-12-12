@@ -11,10 +11,14 @@ function verificarToken(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, process.env.JWT_ADMIN_SECRET); // <-- usa la misma clave
+    // Solo tokens del panel (tienen rol); un token de socia no entra.
+    if (!decoded.rol) {
+      return res.status(401).json({ error: 'Token inválido o expirado' });
+    }
     req.user = decoded;
     next();
   } catch (err) {
-    return res.status(403).json({ error: 'Token inválido o expirado' });
+    return res.status(401).json({ error: 'Token inválido o expirado' });
   }
 }
 

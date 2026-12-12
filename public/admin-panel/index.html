@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
+  <script src="auth-fetch.js"></script>
 
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&display=swap" rel="stylesheet">
 
@@ -773,7 +774,7 @@ function abrirFichaAlumno(id) {
   const estado = calcularEstadoPago(alumno) === 'al_dia'
     ? '<span class="chip success">🟢 Al día</span>'
     : '<span class="chip danger">🔴 En mora</span>';
-  const sede = `<span class="chip">🧘‍♀️ ${alumno.sede || 'S/D'}</span>`;
+  const sede = `<span class="chip">🧘‍♀️ ${esc(alumno.sede || 'S/D')}</span>`;
   chips.innerHTML = `${estado} ${sede}`;
 
   // Grid de datos
@@ -782,12 +783,12 @@ function abrirFichaAlumno(id) {
   const inicio = alumno.fecha_inicio ? formatearFecha(alumno.fecha_inicio) : '';
 
   grid.innerHTML = `
-    <div class="ficha-item"><b>Teléfono:</b> ${alumno.telefono || '-'}</div>
-    <div class="ficha-item"><b>Contacto:</b> ${alumno.contacto_nombre || '-'} ${alumno.contacto_telefono ? ' - ' + alumno.contacto_telefono : ''}</div>
-    <div class="ficha-item"><b>Fecha nacimiento:</b> ${fechaNac || '-'}</div>
-    <div class="ficha-item"><b>Inicio:</b> ${inicio || '-'}</div>
-    <div class="ficha-item"><b>Edad:</b> ${alumno.edad ?? '-'}</div>
-    <div class="ficha-item"><b>Tipo de clase:</b> ${alumno.tipo_clase || '-'}</div>
+    <div class="ficha-item"><b>Teléfono:</b> ${esc(alumno.telefono || '-')}</div>
+    <div class="ficha-item"><b>Contacto:</b> ${esc(alumno.contacto_nombre || '-')} ${alumno.contacto_telefono ? ' - ' + esc(alumno.contacto_telefono) : ''}</div>
+    <div class="ficha-item"><b>Fecha nacimiento:</b> ${esc(fechaNac || '-')}</div>
+    <div class="ficha-item"><b>Inicio:</b> ${esc(inicio || '-')}</div>
+    <div class="ficha-item"><b>Edad:</b> ${esc(alumno.edad ?? '-')}</div>
+    <div class="ficha-item"><b>Tipo de clase:</b> ${esc(alumno.tipo_clase || '-')}</div>
   `;
 
   // Mostrar modal
@@ -815,7 +816,7 @@ async function cargarObservaciones(id) {
     div.innerHTML = observaciones.map(o => `
       <p>
         <strong>${new Date(o.fecha).toLocaleString()}</strong><br>
-        ${o.texto}
+        ${esc(o.texto)}
         <button onclick="eliminarObservacion(${id}, ${o.id})" style="float: right; background-color: transparent; color: #91586d;">🗑️</button>
       </p>
     `).join('');
@@ -861,15 +862,16 @@ async function cargarAdjuntos(id) {
 
     div.innerHTML = adjuntos.map(a => {
       const esImg = /\.(png|jpe?g|webp|gif)$/i.test(a.nombre_archivo);
-      const icono = esImg ? `<img src="${a.url}" class="adj-thumb">` : '📄';
+      const url = /^https:\/\//.test(a.url || '') ? a.url : '#';
+      const icono = esImg ? `<img src="${esc(url)}" class="adj-thumb">` : '📄';
       return `
         <div class="adj-row">
           <div style="display:flex; align-items:center; gap:8px;">
             ${icono}
-            <a href="${a.url}" target="_blank">${a.nombre_archivo}</a>
+            <a href="${esc(url)}" target="_blank" rel="noopener">${esc(a.nombre_original || a.nombre_archivo)}</a>
             <small>(${new Date(a.fecha).toLocaleDateString('es-AR')})</small>
           </div>
-          <button onclick="eliminarAdjunto(${id}, '${a.nombre_archivo}')" style="background:none; color:#91586d;">🗑️</button>
+          <button data-archivo="${esc(a.nombre_archivo)}" onclick="eliminarAdjunto(${parseInt(id, 10)}, this.dataset.archivo)" style="background:none; color:#91586d;">🗑️</button>
         </div>
       `;
     }).join('');
@@ -1082,14 +1084,14 @@ if (!mostrarConDeuda && !hayBusqueda) {
     const tr = document.createElement('tr');
     tr.ondblclick = () => abrirFichaAlumno(alumno.id);
     tr.innerHTML = `
-      <td>${numeroStr}-${sede}</td>
-      <td>${alumno.apellido}</td>
-      <td>${alumno.nombre}</td>
+      <td>${esc(numeroStr)}-${esc(sede)}</td>
+      <td>${esc(alumno.apellido)}</td>
+      <td>${esc(alumno.nombre)}</td>
       <td>
-        ${alumno.telefono || ''}
-        ${alumno.telefono ? `<a href="https://wa.me/54${alumno.telefono.replace(/\D/g, '')}" target="_blank" title="Enviar WhatsApp"><i class="fab fa-whatsapp" style="color: #25D366; font-size: 16px; margin-left: 4px;"></i></a>` : ''}
+        ${esc(alumno.telefono || '')}
+        ${alumno.telefono ? `<a href="https://wa.me/54${String(alumno.telefono).replace(/\D/g, '')}" target="_blank" title="Enviar WhatsApp"><i class="fab fa-whatsapp" style="color: #25D366; font-size: 16px; margin-left: 4px;"></i></a>` : ''}
       </td>
-      <td>${alumno.edad || ''}</td>
+      <td>${esc(alumno.edad || '')}</td>
       <td>${alumno.fecha_inicio ? formatearFecha(alumno.fecha_inicio) : ''}</td>
       <td><span ondblclick="event.stopPropagation(); irARegistrarPago(${alumno.id});" title="Doble clic para registrar el pago" style="display:inline-block;width:14px;height:14px;border-radius:50%;background-color:${color};cursor:pointer;"></span></td>
       <td title="${estadoTerminos(alumno).texto}">
@@ -1371,8 +1373,24 @@ window.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-function descargarExcel() {
-  window.open('/alumnos/exportar-xls', '_blank');
+// La ruta ahora pide login: se descarga con fetch (que manda el token)
+// y se guarda como archivo, en vez de abrir la URL directo.
+async function descargarExcel() {
+  try {
+    const res = await fetch('/alumnos/exportar-xls');
+    if (!res.ok) { alert('No se pudo descargar el Excel.'); return; }
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'alumnos.xls';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } catch (e) {
+    console.error(e);
+    alert('No se pudo descargar el Excel.');
+  }
 }
 
 function irARegistrarPago(alumnoId) {

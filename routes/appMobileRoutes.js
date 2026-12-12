@@ -309,12 +309,18 @@ router.post('/clases/:id/no-asistira', async (req, res) => {
       ? `Avisó desde la app que no asistirá: ${comentario}`
       : 'Avisó desde la app que no asistirá';
 
-    await db.query(
+    // Actualización atómica: solo si sigue siendo de la socia y sin estado
+    // (evita que dos pedidos simultáneos pisen un estado ya registrado).
+    const { rowCount } = await db.query(
       `UPDATE ${CLASES_TABLE}
        SET ${CLASES_ESTADO} = 'con_aviso', observacion = $2
-       WHERE id = $1`,
-      [id, observacion]
+       WHERE id = $1 AND ${CLASES_ALUMNO_FK} = $3
+         AND (${CLASES_ESTADO} IS NULL OR ${CLASES_ESTADO} NOT IN ('con_aviso', 'sin_aviso', 'asistio'))`,
+      [id, observacion, req.user.uid]
     );
+    if (!rowCount) {
+      return res.status(400).json({ error: 'Esta clase ya tiene un estado registrado' });
+    }
 
     res.json({ ok: true });
   } catch (e) {
@@ -332,12 +338,33 @@ router.post('/fcm-token', async (req, res) => {
   try {
     const alumnoId = req.user.uid;
     const { token } = req.body || {};
-    if (!token) return res.status(400).json({ error: 'token requerido' });
+    if (!token || typeof token !== 'string' || token.length > 4096 || !/^[\w:\-.]+$/.test(token)) {
+      return res.status(400).json({ error: 'token inválido' });
+    }
 
+    // Un celular = una socia: si este token estaba asociado a otra (celular
+    // compartido o que cambió de dueña), se le quita, para que no reciba
+    // los avisos privados de esta socia.
+    await db.query(`UPDATE ${TBL} SET fcm_token = NULL WHERE fcm_token = $1 AND id <> $2`, [token, alumnoId]);
     await db.query(`UPDATE ${TBL} SET fcm_token = $1 WHERE id = $2`, [token, alumnoId]);
     res.json({ ok: true });
   } catch (e) {
     console.error('/app/fcm-token', e);
+    res.status(500).json({ error: 'Error interno' });
+  }
+});
+
+/**
+ * DELETE /app/fcm-token
+ * La app lo llama al cerrar sesión: el celular deja de recibir los avisos
+ * de esta socia (recordatorios, falta de pago).
+ */
+router.delete('/fcm-token', async (req, res) => {
+  try {
+    await db.query(`UPDATE ${TBL} SET fcm_token = NULL WHERE id = $1`, [req.user.uid]);
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('DELETE /app/fcm-token', e);
     res.status(500).json({ error: 'Error interno' });
   }
 });
@@ -478,7 +505,7 @@ router.get('/pagos/:id/recibo.pdf', async (req, res) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="recibo-${pago.mes_pagado || pago.id}.pdf"`
+      `attachment; filename="recibo-${String(pago.mes_pagado || pago.id).replace(/[^\w-]/g, '')}.pdf"`
     );
 
     const doc = new PDFDocument({ size: 'A4', margin: 50 });

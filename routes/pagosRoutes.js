@@ -4,6 +4,19 @@ const router = express.Router();
 const pool = require('../db');
 const { asegurarSnapshotMes } = require('./reportesRoutes'); // Importamos la función para congelar esperado
 
+// ===== Validaciones =====
+function montoValido(m) {
+  const n = Number(m);
+  return Number.isFinite(n) && n > 0 && n < 100000000;
+}
+// 'YYYY-MM' (o 'YYYY-MM-DD'), entre 2000 y dos años hacia adelante
+function mesValido(m) {
+  const t = String(m || '');
+  if (!/^\d{4}-(0[1-9]|1[0-2])(-\d{2})?$/.test(t)) return false;
+  const y = parseInt(t.slice(0, 4), 10);
+  return y >= 2000 && y <= new Date().getFullYear() + 2;
+}
+
 // Registrar pago
 router.post('/', async (req, res) => {
   const { alumno_id, mes_pagado, monto, cuenta } = req.body;
@@ -11,6 +24,9 @@ router.post('/', async (req, res) => {
 
   if (!alumno_id || !mes_pagado || !monto || !cuenta) {
     return res.status(400).json({ error: 'Faltan datos obligatorios.' });
+  }
+  if (!(parseInt(alumno_id, 10) > 0) || !mesValido(mes_pagado) || !montoValido(monto) || String(cuenta).length > 80) {
+    return res.status(400).json({ error: 'Datos inválidos: revisá el mes (AAAA-MM) y el monto.' });
   }
 
   try {
@@ -113,6 +129,9 @@ router.post('/prueba', async (req, res) => {
   const { comentario, monto, cuenta, sede } = req.body || {};
   if (!monto || !cuenta || !sede) {
     return res.status(400).json({ error: 'Faltan datos: monto, cuenta y sede son obligatorios.' });
+  }
+  if (!montoValido(monto) || String(cuenta).length > 80 || String(sede).length > 60 || String(comentario || '').length > 500) {
+    return res.status(400).json({ error: 'Datos inválidos: revisá el monto.' });
   }
   try {
     await ensureTablaPagosPrueba();

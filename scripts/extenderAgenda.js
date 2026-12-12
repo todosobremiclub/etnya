@@ -34,6 +34,8 @@ async function extenderAgenda() {
         JOIN alumnos a ON a.id = c.alumno_id
         WHERE c.alumno_id IS NOT NULL
           AND COALESCE(c.tipo, 'normal') NOT IN ('recuperacion', 'prueba')
+          -- ignora fechas absurdas para que una fila inválida no frene el proceso
+          AND c.fecha BETWEEN DATE '2000-01-01' AND DATE '2100-12-31'
           AND COALESCE(a.activo::text, 'true') NOT IN ('false', 'f', '0')
       ),
       ultima AS (

@@ -3,6 +3,28 @@ const router = express.Router();
 // Dejá tu import real del pool:
 const pool = require('../db'); // <-- ajustá si tu proyecto usa otra ruta
 
+// ===== Validaciones =====
+const RE_FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const RE_HORA = /^\d{2}:\d{2}(:\d{2})?$/;
+const MAX_CLASES_POR_PEDIDO = 1000; // un horario fijo hasta fin del año siguiente entra de sobra
+const MAX_IDS_POR_PEDIDO = 2000;
+
+function fechaValida(f) {
+  if (typeof f !== 'string' || !RE_FECHA.test(f.slice(0, 10))) return false;
+  const y = parseInt(f.slice(0, 4), 10);
+  const d = new Date(f.slice(0, 10) + 'T12:00:00Z');
+  return y >= 2000 && y <= 2100 && !Number.isNaN(d.getTime());
+}
+function horaValida(h) {
+  if (typeof h !== 'string' || !RE_HORA.test(h)) return false;
+  const [hh, mm] = h.split(':').map(Number);
+  return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59;
+}
+function idsValidos(ids) {
+  return Array.isArray(ids) && ids.length > 0 && ids.length <= MAX_IDS_POR_PEDIDO &&
+    ids.every(x => Number.isInteger(Number(x)) && Number(x) > 0);
+}
+
 // GET /clases?desde=YYYY-MM-DD&hasta=YYYY-MM-DD[&sede=...][&alumno_id=...]
 router.get('/', async (req, res) => {
   try {
@@ -10,10 +32,13 @@ router.get('/', async (req, res) => {
 
     // Validación temprana
     if (!desde || !hasta) {
-      return res.status(400).json({
-        error: 'Parámetros "desde" y "hasta" son requeridos',
-        got: { desde, hasta, sede, alumno_id }
-      });
+      return res.status(400).json({ error: 'Parámetros "desde" y "hasta" son requeridos' });
+    }
+    if (!fechaValida(String(desde)) || !fechaValida(String(hasta))) {
+      return res.status(400).json({ error: 'Fechas inválidas (formato YYYY-MM-DD)' });
+    }
+    if (alumno_id !== undefined && !(parseInt(alumno_id, 10) > 0)) {
+      return res.status(400).json({ error: 'alumno_id inválido' });
     }
 
     // Construcción segura del WHERE y los parámetros
@@ -48,15 +73,12 @@ router.get('/', async (req, res) => {
       ORDER BY c.fecha, c.hora
     `;
 
-    // Logs útiles para Render
-    console.log('[GET /clases] params:', { desde, hasta, sede, alumno_id });
-    console.log('[GET /clases] SQL:', sql, 'params:', params);
 
     const r = await pool.query(sql, params);
     return res.json(r.rows);
   } catch (err) {
     console.error('[GET /clases] error:', err);
-    return res.status(500).json({ error: 'Error del servidor', detail: err.message });
+    return res.status(500).json({ error: 'Error del servidor' });
   }
 });
 
@@ -76,8 +98,8 @@ router.delete('/:id', async (req, res) => {
 // DELETE /clases  { ids: number[] }
 router.delete('/', async (req, res) => {
   const { ids } = req.body;
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return res.status(400).json({ error: 'ids requeridos' });
+  if (!idsValidos(ids)) {
+    return res.status(400).json({ error: `ids requeridos (máximo ${MAX_IDS_POR_PEDIDO})` });
   }
   try {
     const r = await pool.query('DELETE FROM clases WHERE id = ANY($1::int[])', [ids]);
@@ -91,8 +113,8 @@ router.delete('/', async (req, res) => {
 // Fallback: POST /clases/bulk-delete  { ids: number[] }
 router.post('/bulk-delete', async (req, res) => {
   const { ids } = req.body;
-  if (!Array.isArray(ids) || ids.length === 0) {
-    return res.status(400).json({ error: 'ids requeridos' });
+  if (!idsValidos(ids)) {
+    return res.status(400).json({ error: `ids requeridos (máximo ${MAX_IDS_POR_PEDIDO})` });
   }
   try {
     const r = await pool.query('DELETE FROM clases WHERE id = ANY($1::int[])', [ids]);
@@ -153,6 +175,9 @@ router.post('/', async (req, res) => {
   if (!Array.isArray(clases) || clases.length === 0) {
     return res.status(400).json({ error: 'Faltan clases a crear' });
   }
+  if (clases.length > MAX_CLASES_POR_PEDIDO) {
+    return res.status(400).json({ error: `Demasiadas clases en un solo pedido (máximo ${MAX_CLASES_POR_PEDIDO})` });
+  }
 
   // normalizar alumno_id (permitimos null para "clase de prueba")
   if (alumno_id === undefined) alumno_id = null;
@@ -165,6 +190,9 @@ router.post('/', async (req, res) => {
 for (const c of clases) {
   if (!c || !c.fecha || !c.hora || !c.sede) {
     return res.status(400).json({ error: 'Cada clase requiere fecha, hora y sede' });
+  }
+  if (!fechaValida(String(c.fecha)) || !horaValida(String(c.hora)) || String(c.sede).length > 60) {
+    return res.status(400).json({ error: 'Fecha, hora o sede inválida' });
   }
   const hora = (c.hora.length === 5) ? `${c.hora}:00` : c.hora;
   rows.push({
@@ -193,7 +221,7 @@ try {
   return res.status(201).json({ created: insertedIds.length, ids: insertedIds });
 } catch (err) {
     console.error('[POST /clases] error:', err);
-    return res.status(500).json({ error: 'Error del servidor', detail: err.message });
+    return res.status(500).json({ error: 'Error del servidor' });
   }
 });
 

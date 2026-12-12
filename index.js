@@ -1,11 +1,52 @@
 // index.js
 require('dotenv').config();
+
+// ===== Claves obligatorias =====
+// Sin estas variables el servidor NO arranca (antes usaba 'cambia-esto',
+// un valor que está en el código y con el que cualquiera podía firmar
+// tokens válidos). Se cargan en Render → Environment.
+for (const k of ['JWT_ADMIN_SECRET', 'JWT_SECRET', 'DATABASE_URL']) {
+  if (!process.env[k]) {
+    console.error(`❌ Falta la variable de entorno ${k}. El servidor no arranca.`);
+    process.exit(1);
+  }
+}
+// Recomendaciones (solo avisan en el log, no frenan el arranque)
+for (const k of ['JWT_ADMIN_SECRET', 'JWT_SECRET']) {
+  if (process.env[k].length < 32) console.warn(`⚠️ ${k} es corta (menos de 32 caracteres): conviene cambiarla.`);
+}
+if (process.env.JWT_ADMIN_SECRET === process.env.JWT_SECRET) {
+  console.warn('⚠️ JWT_ADMIN_SECRET y JWT_SECRET son iguales: conviene que sean distintas.');
+}
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
 const jwt = require('jsonwebtoken');
 
 const app = express();
+// Render pone un proxy delante: sin esto todas las socias comparten el
+// mismo contador del límite de intentos de login.
+app.set('trust proxy', 1);
+app.disable('x-powered-by');
+
+// ===== Headers de seguridad =====
+// - No se puede meter el panel dentro de un iframe de otro sitio (clickjacking).
+// - El navegador no "adivina" tipos de archivo (nosniff).
+// - Solo HTTPS (HSTS).
+// - No se manda la URL de origen a otros sitios (evita filtrar tokens de links).
+app.use((req, res, next) => {
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  next();
+});
+
+// Un error no capturado en una ruta no debe tirar abajo todo el servidor.
+process.on('unhandledRejection', (err) => {
+  console.error('⚠️ Promesa rechazada sin manejar:', err && err.message ? err.message : err);
+});
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ===== Página pública: Política de Privacidad (requerida por Google Play) =====
@@ -32,7 +73,7 @@ const profesoresRoutes = require('./routes/profesores.js');
 const pool = require('./db');
 
 // ====== CONFIG ======
-const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
+const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET;
 
 // ===== Migración automática (no rompe si ya existe) =====
 (async () => {
@@ -132,7 +173,25 @@ const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
       await pool.query(`INSERT INTO app_config (clave, valor) VALUES ('seed_aviso_mora', 'ok')`);
     }
 
+    // adjuntos: nombre original del archivo (para mostrarlo en el panel;
+    // en Storage se guarda con un nombre generado)
+    await pool.query(`ALTER TABLE adjuntos ADD COLUMN IF NOT EXISTS nombre_original TEXT`);
+
     console.log('Migración: clases/no_clases listas (creadas/actualizadas si no existían).');
+
+    // Una sola vez: pasar a privados los adjuntos que se subieron como
+    // públicos (antes se usaba makePublic). Después se ven con links
+    // temporales que genera el panel.
+    const { rowCount: yaPrivados } = await pool.query(
+      `SELECT 1 FROM app_config WHERE clave = 'adjuntos_privados'`
+    );
+    if (!yaPrivados) {
+      require('./routes/alumnosRoutes').privatizarAdjuntosExistentes()
+        .then(n => pool.query(
+          `INSERT INTO app_config (clave, valor) VALUES ('adjuntos_privados', $1)
+           ON CONFLICT (clave) DO NOTHING`, [String(n)]))
+        .catch(e => console.error('Error pasando adjuntos a privados:', e.message));
+    }
   } catch (err) {
     console.error('Error en migración automática:', err);
   }
@@ -152,14 +211,37 @@ require('./scripts/extenderAgenda').iniciarExtensionAgenda();
 // ===== Middlewares =====
 app.use(cors());
 app.use(express.json());
+
+// ===== Limpieza de texto peligroso =====
+// Saca los caracteres < y > de todo texto que llega en el body (nombres,
+// observaciones, comentarios, etc.) para que nadie pueda guardar código
+// HTML/JS que después se ejecute en el panel (XSS). No se aplica a los
+// logins para no alterar contraseñas.
+function limpiarTexto(v) {
+  if (typeof v === 'string') return v.replace(/[<>]/g, '');
+  if (Array.isArray(v)) return v.map(limpiarTexto);
+  if (v && typeof v === 'object') {
+    for (const k of Object.keys(v)) v[k] = limpiarTexto(v[k]);
+  }
+  return v;
+}
+app.use((req, _res, next) => {
+  if (req.body && !['/admin/login', '/auth/login'].includes(req.path)) {
+    limpiarTexto(req.body);
+  }
+  next();
+});
+
 app.use('/noticias', noticiasRoutes);
 app.use("/notificaciones", notificacionesRoutes);
-app.use("/api/asignaciones", profesoresRoutes);
+app.use("/api/asignaciones", verificarAdminJWT, profesoresRoutes);
 
 // ====== Rutas para la App Móvil (NO pisan nada) ======
 // Limitador solo para /auth/login (mitiga fuerza bruta)
 const loginLimiter = rateLimit({ windowMs: 60 * 1000, max: 20 });
 app.use('/auth/login', loginLimiter);
+// Login del panel: 10 intentos cada 15 minutos por IP
+app.use('/admin/login', rateLimit({ windowMs: 15 * 60 * 1000, max: 10 }));
 
 // Prefijos NUEVOS (no afectan rutas actuales)
 app.use('/auth', authMobileRoutes);
@@ -174,6 +256,11 @@ function verificarAdminJWT(req, res, next) {
     const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
     if (!token) return res.status(401).send('Falta token');
     const payload = jwt.verify(token, JWT_ADMIN_SECRET);
+    // Solo tokens del panel (tienen rol). Un token de socia de la app no
+    // tiene rol: se rechaza aunque las dos claves fueran iguales.
+    if (!payload.rol) {
+      return res.status(401).send('Token inválido');
+    }
     req.user = { id: payload.id, username: payload.username, rol: payload.rol };
     next();
   } catch (e) {
@@ -223,51 +310,23 @@ const gastosRoutes      = require('./routes/gastosRoutes');
 const clasesRoutes      = require('./routes/clasesRoutes');
 const noClasesRoutes    = require('./routes/noClasesRoutes'); // 👈 nuevo
 
-// Rutas públicas (como ya las tenías)
-app.use('/alumnos', alumnosRoutes);
-app.use('/tipos-clase', tiposClaseRoutes);
-app.use('/feriados', feriadosRoutes);
-app.use('/pagos', pagosRoutes);
-app.use('/cuentas', cuentasRoutes);
-app.use('/becados', becadosRoutes);
-app.use('/uploads', express.static('uploads'));
-app.use('/clases', clasesRoutes);
-app.use('/no-clases', noClasesRoutes); // 👈 nuevo
+// Rutas del panel: TODAS piden el token del panel (antes eran públicas
+// y cualquiera con la URL podía leer, cambiar o borrar datos).
+app.use('/alumnos',     verificarAdminJWT, alumnosRoutes);
+app.use('/tipos-clase', verificarAdminJWT, tiposClaseRoutes);
+// Feriados: la app de las socias los lee sin token (solo fechas), así
+// que la lectura queda abierta; crear, editar y borrar pide login.
+app.use('/feriados', (req, res, next) =>
+  req.method === 'GET' ? next() : verificarAdminJWT(req, res, next), feriadosRoutes);
+app.use('/pagos',       verificarAdminJWT, pagosRoutes);
+app.use('/cuentas',     verificarAdminJWT, cuentasRoutes);
+app.use('/becados',     verificarAdminJWT, becadosRoutes);
+app.use('/clases',      verificarAdminJWT, clasesRoutes);
+app.use('/no-clases',   verificarAdminJWT, noClasesRoutes);
 
 // Rutas PROTEGIDAS solo para ADMIN:
 app.use('/reportes', verificarAdminJWT, soloAdmin, reportesRoutes);
 app.use('/gastos',   verificarAdminJWT, soloAdmin, gastosRoutes);
-
-// ===== PATCH TEMPORAL: POST directo para /clases (se mantiene) =====
-app.post('/clases', async (req, res, next) => {
-  try {
-    const { alumno_id, clases } = req.body || {};
-    if (!Array.isArray(clases) || !clases.length) {
-      return res.status(400).json({ error: 'Faltan clases a crear' });
-    }
-    const normTime = t => (t && t.length === 5) ? `${t}:00` : t;
-    const ids = [];
-    for (const c of clases) {
-      const q = `
-        INSERT INTO clases (alumno_id, fecha, hora, sede, nota)
-        VALUES ($1, $2, $3, $4, $5)
-        RETURNING id
-      `;
-      const vals = [
-        alumno_id ?? null,
-        String(c.fecha).slice(0, 10),
-        normTime(c.hora),
-        String(c.sede || '').trim(),
-        c.nota ? String(c.nota).trim() : null
-      ];
-      const out = await pool.query(q, vals);
-      ids.push(out.rows[0].id);
-    }
-    res.status(201).json({ created: ids.length, ids });
-  } catch (e) {
-    next(e);
-  }
-});
 
 // ===== Listado de rutas en consola =====
 const printRoutes = (label) => {

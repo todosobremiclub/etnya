@@ -50,7 +50,7 @@ function renderAgenda(sede, tableId) {
       const profesores = asignaciones
         .filter(a => a.sede === sede && a.dias.includes(dia) && a.horas.includes(hora))
         .map(a => a.profesor);
-      row.innerHTML += `<td>${profesores.length ? profesores.join(" / ") : ""}</td>`;
+      row.innerHTML += `<td>${profesores.length ? esc(profesores.join(" / ")) : ""}</td>`;
     });
 
     tbody.appendChild(row);
@@ -65,13 +65,13 @@ function renderAsignaciones() {
     a.dias.forEach(dia => {
       const row = document.createElement("tr");
       row.innerHTML = `
-        <td>${a.profesor}</td>
-        <td>${a.sede}</td>
-        <td>${dia}</td>
+        <td>${esc(a.profesor)}</td>
+        <td>${esc(a.sede)}</td>
+        <td>${esc(dia)}</td>
         <td>${a.horas.map(h => h.toString().padStart(2, "0") + ":00").join(", ")}</td>
-        <td>${a.observaciones || ""}</td>
+        <td>${esc(a.observaciones || "")}</td>
         <td>
-          <button class="btn danger" onclick="eliminarAsignacion(${a.id})">Eliminar</button>
+          <button class="btn danger" onclick="eliminarAsignacion(${Number(a.id)})">Eliminar</button>
         </td>
       `;
       tbody.appendChild(row);

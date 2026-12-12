@@ -1,2 +1,15 @@
 node_modules/
+
+# Claves y credenciales: NUNCA al repositorio
+.env
+.env.*
 config/serviceAccountKey.json
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+*.p8
+*.p12
+
+# Archivos locales
+uploads/

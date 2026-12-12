@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');         // tu pool PG
 const jwt = require('jsonwebtoken');
-const SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
+const SECRET = process.env.JWT_ADMIN_SECRET;
 
 router.post('/admin/login', async (req, res) => {
   try {

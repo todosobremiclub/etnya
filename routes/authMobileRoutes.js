@@ -13,7 +13,7 @@ const ACTIVE_FIELD  = process.env.MOBILE_ACTIVE_FIELD || 'activo';
 const ACTIVE_TRUE_VAL = process.env.MOBILE_ACTIVE_TRUE_VAL || 'true';
 // =========================================
 
-const JWT_SECRET = process.env.JWT_SECRET || 'cambia-esto';
+const JWT_SECRET = process.env.JWT_SECRET;
 
 function norm(s) { return String(s || '').trim(); }
 
@@ -79,7 +79,8 @@ router.post('/login', async (req, res) => {
       isActive = u.activo_raw === 1;
     }
 
-    if (!isActive) return res.status(403).json({ error: 'Usuario inactivo' });
+    // Mismo mensaje que con datos incorrectos: no revela si la socia existe.
+    if (!isActive) return res.status(401).json({ error: 'Credenciales inválidas' });
 
     const token = jwt.sign({ numero: u.numero, uid: u.id }, JWT_SECRET, { expiresIn: '7d' });
     res.json({

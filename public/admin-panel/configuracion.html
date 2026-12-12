@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
+  <script src="auth-fetch.js"></script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Configuración</title>
@@ -502,7 +503,7 @@ async function cargarTiposClase() {
       <td>${t.modalidad}</td>
       <td>$${Number(t.precio).toLocaleString('es-AR')}</td>
       <td class="acciones">
-        <button onclick="editarTipo(${t.id}, '${t.modalidad}', ${t.precio})">✏️</button>
+        <button onclick="editarTipo(${Number(t.id)}, ${jsArg(t.modalidad)}, ${Number(t.precio) || 0})">✏️</button>
         <button onclick="eliminarTipo(${t.id})">🗑️</button>
       </td>
     `;
@@ -575,7 +576,7 @@ async function cargarFeriados() {
       <td>${formatFecha(f.fecha)}</td>
       <td>${(f.descripcion || '').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</td>
       <td class="acciones">
-        <button onclick="editarFeriado(${f.id}, '${f.fecha}', \`${(f.descripcion || '').replace(/`/g,'\\`')}\`)">✏️</button>
+        <button onclick="editarFeriado(${Number(f.id)}, ${jsArg(f.fecha)}, ${jsArg(f.descripcion || '')})">✏️</button>
         <button onclick="eliminarFeriado(${f.id})">🗑️</button>
       </td>
     `;
@@ -812,7 +813,7 @@ async function cargarGastos() {
     tr.innerHTML = `
       <td>${(g.nombre || '').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</td>
       <td class="acciones">
-        <button onclick="editarGasto(${g.id}, '${(g.nombre || '').replace(/'/g,"\\'")}')">✏️</button>
+        <button onclick="editarGasto(${Number(g.id)}, ${jsArg(g.nombre || '')})">✏️</button>
         <button onclick="eliminarGasto(${g.id})">🗑️</button>
       </td>
     `;
@@ -882,10 +883,10 @@ async function cargarCategoriasNoticias() {
     if (!categoriasNoticiasVisibles) tr.classList.add('fila-oculta');
     tr.innerHTML = `
       <td>${(c.nombre || '').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</td>
-      <td><span style="display:inline-block;width:20px;height:20px;border-radius:6px;background:${c.color};border:1px solid #ccc;vertical-align:middle;"></span></td>
+      <td><span style="display:inline-block;width:20px;height:20px;border-radius:6px;background:${/^#[0-9a-fA-F]{3,8}$/.test(c.color || '') ? c.color : '#cccccc'};border:1px solid #ccc;vertical-align:middle;"></span></td>
       <td>${c.cantidad ?? 0}</td>
       <td class="acciones">
-        <button onclick="editarCategoriaNoticia(${c.id}, '${(c.nombre || '').replace(/'/g,"\\'")}', '${c.color}')">✏️</button>
+        <button onclick="editarCategoriaNoticia(${Number(c.id)}, ${jsArg(c.nombre || '')}, ${jsArg(c.color)})">✏️</button>
         <button onclick="eliminarCategoriaNoticia(${c.id})">🗑️</button>
       </td>
     `;
@@ -984,7 +985,7 @@ if (!noClasesVisibles) tr.classList.add('fila-oculta'); // ⬅ oculta si está p
         <td>${DIAS_TXT[Number(r.dow) || 0]}</td>
         <td>${horaTxt}</td>
         <td class="acciones" style="text-align:center;">
-          <button onclick="editarNoClase(${r.id}, '${(r.sede || '').replace(/'/g,"\\'")}', ${Number(r.dow)||0}, '${horaTxt}')">✏️</button>
+          <button onclick="editarNoClase(${Number(r.id)}, ${jsArg(r.sede || '')}, ${Number(r.dow)||0}, ${jsArg(horaTxt)})">✏️</button>
           <button onclick="eliminarNoClase(${r.id})">🗑️</button>
         </td>`;
       tb.appendChild(tr);

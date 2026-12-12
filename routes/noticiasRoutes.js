@@ -81,7 +81,8 @@ router.get('/categorias', verificarToken, async (_req, res) => {
 router.post('/categorias', verificarToken, async (req, res) => {
   try {
     const nombre = (req.body.nombre || '').toString().trim();
-    const color = (req.body.color || '#B7E4C7').toString().trim();
+    let color = (req.body.color || '#B7E4C7').toString().trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) color = '#B7E4C7'; // solo colores #RRGGBB
     if (!nombre) return res.status(400).json({ error: 'Falta el nombre de la categoría' });
 
     const { rows } = await db.query(
@@ -103,7 +104,8 @@ router.put('/categorias/:id', verificarToken, async (req, res) => {
   try {
     const { id } = req.params;
     const nombre = (req.body.nombre || '').toString().trim();
-    const color = (req.body.color || '#B7E4C7').toString().trim();
+    let color = (req.body.color || '#B7E4C7').toString().trim();
+    if (!/^#[0-9a-fA-F]{6}$/.test(color)) color = '#B7E4C7'; // solo colores #RRGGBB
     if (!nombre) return res.status(400).json({ error: 'Falta el nombre de la categoría' });
 
     await db.query(
@@ -228,7 +230,7 @@ router.get('/para-app', async (req, res) => {
       const auth = req.headers.authorization || '';
       const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
       if (token) {
-        const payload = jwt.verify(token, process.env.JWT_SECRET || 'cambia-esto');
+        const payload = jwt.verify(token, process.env.JWT_SECRET);
         if (payload?.uid) alumna = await datosAlumna(payload.uid);
       }
     } catch (_) {

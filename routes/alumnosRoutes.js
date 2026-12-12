@@ -3,19 +3,24 @@ const router = express.Router();
 const pool = require('../db');
 const { bucket } = require('../config/firebase-config');
 const multer = require('multer');
-const upload = multer({ storage: multer.memoryStorage() });
+// Adjuntos: solo imágenes y PDF, hasta 10 MB.
+const TIPOS_ADJUNTO = {
+  'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'application/pdf': '.pdf',
+};
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    const ok = !!TIPOS_ADJUNTO[file.mimetype];
+    cb(ok ? null : new Error('Solo se aceptan imágenes (JPG, PNG, WEBP) o PDF'), ok);
+  },
+});
+// Los links para ver un adjunto vencen a la hora.
+const DURACION_LINK_MS = 60 * 60 * 1000;
 const { v4: uuidv4 } = require('uuid');
 const path = require('path');
 
-// Configuración de multer para subida de archivos locales (por si se necesita)
-const storage = multer.diskStorage({
-  destination: 'uploads/',
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    const nombre = Date.now() + ext;
-    cb(null, nombre);
-  }
-});
+
 
 // === ALUMNOS ===
 
@@ -49,6 +54,16 @@ router.post('/', async (req, res) => {
   } = req.body;
 
   try {
+    // Mismo control que al editar: el número no se puede repetir en la sede
+    // (el login de la app usa número + apellido).
+    const existente = await pool.query(
+      'SELECT id FROM alumnos WHERE numero_alumno = $1 AND sede = $2',
+      [numero_alumno, sede]
+    );
+    if (existente.rows.length > 0) {
+      return res.status(400).send('El número de alumno ya está en uso por otro alumno.');
+    }
+
     await pool.query(
       `INSERT INTO alumnos (
         numero_alumno, nombre, apellido, fecha_nacimiento, edad,
@@ -240,82 +255,107 @@ router.delete('/:id/observaciones/:idObservacion', async (req, res) => {
 
 // === ADJUNTOS ===
 
-// Obtener archivos adjuntos de un alumno
+// Obtener archivos adjuntos de un alumno.
+// Los archivos son PRIVADOS en Firebase Storage: cada vez que el panel
+// lista los adjuntos se genera un link temporal (1 hora) para verlos.
 router.get('/:id/adjuntos', async (req, res) => {
-  const { id } = req.params;
+  const id = parseInt(req.params.id, 10);
+  if (!id) return res.status(400).send('id inválido');
   try {
     const result = await pool.query(
-      'SELECT * FROM adjuntos WHERE alumno_id = $1 ORDER BY fecha DESC',
+      'SELECT id, alumno_id, nombre_archivo, nombre_original, fecha FROM adjuntos WHERE alumno_id = $1 ORDER BY fecha DESC',
       [id]
     );
-    res.json(result.rows);
+    const filas = await Promise.all(result.rows.map(async (a) => {
+      let url = null;
+      try {
+        [url] = await bucket.file(a.nombre_archivo).getSignedUrl({
+          action: 'read',
+          expires: Date.now() + DURACION_LINK_MS,
+        });
+      } catch (e) {
+        console.warn('No se pudo generar el link del adjunto', a.id, e.message);
+      }
+      return { ...a, url };
+    }));
+    res.json(filas);
   } catch (err) {
     console.error('Error al obtener adjuntos:', err);
     res.status(500).send('Error al obtener adjuntos');
   }
 });
 
-// Subir archivo adjunto a Firebase
-router.post('/:id/adjuntos', upload.single('archivo'), async (req, res) => {
-  const { id } = req.params;
+// Subir archivo adjunto a Firebase (privado)
+router.post('/:id/adjuntos', (req, res, next) => {
+  upload.single('archivo')(req, res, (err) => {
+    if (err) {
+      const msg = err.code === 'LIMIT_FILE_SIZE' ? 'El archivo supera los 10 MB' : err.message;
+      return res.status(400).send(msg);
+    }
+    next();
+  });
+}, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
   const archivo = req.file;
-
+  if (!id) return res.status(400).send('id inválido');
   if (!archivo) return res.status(400).send('Archivo no recibido');
 
   try {
-    const nombreUnico = `${Date.now()}-${uuidv4()}-${archivo.originalname}`;
-    const file = bucket.file(nombreUnico);
+    const { rowCount } = await pool.query('SELECT 1 FROM alumnos WHERE id = $1', [id]);
+    if (!rowCount) return res.status(404).send('Alumno no encontrado');
 
-    const stream = file.createWriteStream({
-      metadata: { contentType: archivo.mimetype }
+    // Nombre generado (sin el nombre original, que puede tener datos
+    // personales) y dentro de la carpeta de la alumna.
+    const ext = TIPOS_ADJUNTO[archivo.mimetype];
+    const nombreUnico = `adjuntos/${id}/${Date.now()}-${uuidv4()}${ext}`;
+    // multer entrega el nombre en latin1: se pasa a UTF-8 para que los
+    // acentos se vean bien en el panel.
+    const nombreOriginal = Buffer.from(String(archivo.originalname || 'archivo'), 'latin1').toString('utf8')
+      .replace(/[<>"'`\\/]/g, '').slice(0, 120);
+
+    await bucket.file(nombreUnico).save(archivo.buffer, {
+      resumable: false,
+      contentType: archivo.mimetype,
+      metadata: { contentDisposition: 'inline' },
     });
 
-    stream.on('error', (err) => {
-      console.error('Error al subir a Firebase:', err);
-      res.status(500).send('Error al subir archivo');
-    });
-
-    stream.on('finish', async () => {
-      await file.makePublic();
-      const url = file.publicUrl();
-
-      await pool.query(
-        'INSERT INTO adjuntos (alumno_id, nombre_archivo, url, fecha) VALUES ($1, $2, $3, NOW())',
-        [id, nombreUnico, url]
-      );
-
-      res.sendStatus(200);
-    });
-
-    stream.end(archivo.buffer);
+    await pool.query(
+      `INSERT INTO adjuntos (alumno_id, nombre_archivo, nombre_original, url, fecha)
+       VALUES ($1, $2, $3, '', NOW())`,
+      [id, nombreUnico, nombreOriginal]
+    );
+    res.sendStatus(200);
   } catch (err) {
     console.error('Error al subir archivo:', err);
-    res.status(500).send('Error al subir archivo');
+    if (!res.headersSent) res.status(500).send('Error al subir archivo');
   }
 });
 
-// Eliminar archivo adjunto
+// Eliminar archivo adjunto: primero se verifica en la base que el archivo
+// sea de esa alumna; recién ahí se borra de Storage.
 router.delete('/:id/archivos/:nombreArchivo', async (req, res) => {
-  const { id, nombreArchivo } = req.params;
+  const id = parseInt(req.params.id, 10);
+  const { nombreArchivo } = req.params;
+  if (!id) return res.status(400).send('id inválido');
 
   try {
-    // Intentar eliminar de Firebase Storage
+    const { rowCount } = await pool.query(
+      'SELECT 1 FROM adjuntos WHERE alumno_id = $1 AND nombre_archivo = $2',
+      [id, nombreArchivo]
+    );
+    if (!rowCount) return res.status(404).send('Adjunto no encontrado');
+
     try {
       await bucket.file(nombreArchivo).delete();
     } catch (error) {
-      if (error.code === 404) {
-        console.warn(`Archivo no encontrado en Firebase: ${nombreArchivo}`);
-      } else {
-        throw error; // Si es otro error, lo relanzamos
-      }
+      if (error.code !== 404) throw error;
+      console.warn(`Archivo no encontrado en Firebase: ${nombreArchivo}`);
     }
 
-    // Eliminar de la base de datos
     await pool.query(
       'DELETE FROM adjuntos WHERE alumno_id = $1 AND nombre_archivo = $2',
       [id, nombreArchivo]
     );
-
     res.sendStatus(200);
   } catch (err) {
     console.error('Error al eliminar archivo adjunto:', err);
@@ -324,14 +364,16 @@ router.delete('/:id/archivos/:nombreArchivo', async (req, res) => {
 });
 
 router.get('/buscar', async (req, res) => {
-  const q = req.query.q || '';
+  // Se escapan los comodines de LIKE (% y _) para que la búsqueda sea
+  // literal, y se limita el largo.
+  const q = String(req.query.q || '').slice(0, 60).replace(/[\\%_]/g, (c) => '\\' + c);
   try {
     const resultado = await pool.query(`
       SELECT id, numero_alumno, nombre, apellido
       FROM alumnos
-      WHERE CAST(numero_alumno AS TEXT) ILIKE $1
-         OR nombre ILIKE $1
-         OR apellido ILIKE $1
+      WHERE CAST(numero_alumno AS TEXT) ILIKE $1 ESCAPE '\\'
+         OR nombre ILIKE $1 ESCAPE '\\'
+         OR apellido ILIKE $1 ESCAPE '\\'
       ORDER BY apellido, nombre
       LIMIT 20
     `, [`%${q}%`]);
@@ -383,4 +425,21 @@ router.get('/exportar-xls', async (req, res) => {
 
 
 
+/** Pasa a privados los adjuntos que se subieron como públicos. Devuelve cuántos. */
+async function privatizarAdjuntosExistentes() {
+  const { rows } = await pool.query('SELECT nombre_archivo FROM adjuntos');
+  let n = 0;
+  for (const r of rows) {
+    try {
+      await bucket.file(r.nombre_archivo).makePrivate();
+      n++;
+    } catch (e) {
+      if (e.code !== 404) console.warn('No se pudo pasar a privado', r.nombre_archivo, e.message);
+    }
+  }
+  console.log(`🔒 Adjuntos pasados a privados: ${n}/${rows.length}`);
+  return n;
+}
+
 module.exports = router;
+module.exports.privatizarAdjuntosExistentes = privatizarAdjuntosExistentes;

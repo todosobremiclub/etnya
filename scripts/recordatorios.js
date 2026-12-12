@@ -37,7 +37,10 @@ async function enviarRecordatorios() {
        JOIN alumnos a ON a.id = c.alumno_id
        WHERE c.recordatorio_enviado IS NOT TRUE
          AND a.fcm_token IS NOT NULL
-         AND ((c.fecha + c.hora) AT TIME ZONE $1) BETWEEN
+         -- El CASE filtra primero por fecha cercana: así una fila con una
+         -- fecha absurda (ej. año 999999) no hace fallar toda la consulta.
+         AND (CASE WHEN c.fecha BETWEEN CURRENT_DATE - 1 AND CURRENT_DATE + 2
+                   THEN (c.fecha + c.hora) AT TIME ZONE $1 END) BETWEEN
              (NOW() + INTERVAL '${VENTANA_DESDE_MIN} minutes')
          AND (NOW() + INTERVAL '${VENTANA_HASTA_MIN} minutes')`,
       [ZONA_HORARIA_ETNYA]

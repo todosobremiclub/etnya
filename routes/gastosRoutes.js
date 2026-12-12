@@ -75,6 +75,12 @@ router.post('/', async (req, res) => {
   if (!nombre || !monto || !fecha || !cuenta) {
     return res.status(400).json({ error: 'Faltan campos: nombre, monto, fecha, cuenta' });
   }
+  {
+    const n = Number(monto);
+    if (!Number.isFinite(n) || n <= 0 || n >= 100000000 || !/^\d{4}-\d{2}-\d{2}/.test(String(fecha))) {
+      return res.status(400).json({ error: 'Monto o fecha inválidos' });
+    }
+  }
 
   try {
     await pool.query(
@@ -108,6 +114,12 @@ router.put('/:id', async (req, res) => {
   // Validaciones simples
   if (!nombre || !monto || !fecha || !cuenta) {
     return res.status(400).json({ error: 'Faltan campos: nombre, monto, fecha, cuenta' });
+  }
+  {
+    const n = Number(monto);
+    if (!Number.isFinite(n) || n <= 0 || n >= 100000000 || !/^\d{4}-\d{2}-\d{2}/.test(String(fecha))) {
+      return res.status(400).json({ error: 'Monto o fecha inválidos' });
+    }
   }
 
   try {
