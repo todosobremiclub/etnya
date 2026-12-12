@@ -3,6 +3,7 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db');
 const jwtMobile = require('../middleware/jwtMobile');
+const { datosAlumna, corresponde } = require('../utils/notificar');
 const PDFDocument = require('pdfkit');
 
 // ====== CONFIG (ajustable por .env) ======
@@ -534,22 +535,29 @@ router.get('/novedades', async (_req, res) => {
 });
 
 /** GET /app/notificaciones */
-router.get('/notificaciones', async (_req, res) => {
+// Notificaciones que le corresponden a ESTA socia (todas + su sede +
+// falta de pago si está en mora; nunca a becadas/os).
+router.get('/notificaciones', async (req, res) => {
   try {
-    const q = `
-      SELECT id, titulo, texto, fecha
+    const alumna = await datosAlumna(req.user.uid);
+    const { rows } = await db.query(`
+      SELECT id, titulo, mensaje, destino, sedes, fecha
       FROM notificaciones
-      WHERE visible = true
       ORDER BY fecha DESC
-      LIMIT 100
-    `;
-    const { rows } = await db.query(q).catch(() => ({ rows: [] }));
-    res.json(rows.map(n => ({
-      id: n.id,
-      titulo: n.titulo,
-      texto: n.texto,
-      fecha: n.fecha ? new Date(n.fecha).toISOString() : null
-    })));
+      LIMIT 200
+    `);
+    res.json(
+      rows
+        .filter(n => corresponde(n, alumna))
+        .slice(0, 100)
+        .map(n => ({
+          id: n.id,
+          titulo: n.titulo,
+          mensaje: n.mensaje,
+          texto: n.mensaje, // compatibilidad con versiones anteriores
+          fecha: n.fecha ? new Date(n.fecha).toISOString() : null,
+        }))
+    );
   } catch (e) {
     console.error('/app/notificaciones', e);
     res.status(500).json({ error: 'Error interno' });

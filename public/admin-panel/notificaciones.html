@@ -82,6 +82,21 @@ body { margin:0; font-family:'Inter', sans-serif; background:linear-gradient(135
     .btn-eliminar:hover {
       background-color: #923b4e;
     }
+    h2{ margin:0 0 10px; color:#91586d; }
+    .muted{ color:#777; font-size:13px; }
+    select, input[type="number"], input[type="time"], input[type="datetime-local"]{
+      padding:10px; border:1px solid #ccc; border-radius:6px; font-size:14px; background:#fff;
+    }
+    select{ width:100%; }
+    .row3{ display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; }
+    @media (max-width:800px){ .row3{ grid-template-columns:1fr; } }
+    .chips{ display:flex; gap:14px; flex-wrap:wrap; margin-top:4px; }
+    .chips label{ display:flex; align-items:center; gap:6px; font-weight:400; margin:0; }
+    .pill{ display:inline-block; font-size:12px; padding:3px 8px; border-radius:999px; background:#f3e9ed; color:#91586d; border:1px solid #e6d3da; white-space:nowrap; }
+    .pill.mora{ background:#fdecea; color:#b03a2e; border-color:#f5c6c0; }
+    .pill.off{ background:#eee; color:#888; border-color:#ddd; }
+    .btn-mini{ border:none; border-radius:4px; padding:4px 8px; cursor:pointer; font-size:12px; color:#fff; background:#b48a99; }
+    td.acciones{ white-space:nowrap; text-align:center; }
   </style>
 </head>
 <body>
@@ -118,24 +133,86 @@ body { margin:0; font-family:'Inter', sans-serif; background:linear-gradient(135
     <div class="grid">
       <!-- Formulario -->
       <section class="card">
-        <h2>Enviar notificación</h2>
+        <h2>Nueva notificación</h2>
+        <div class="muted">Enviala ahora o programala para un día puntual o para todos los meses.</div>
+
         <label for="titulo">Título</label>
         <input type="text" id="titulo" placeholder="Título de la notificación" required />
-        
+
         <label for="mensaje">Mensaje</label>
         <textarea id="mensaje" placeholder="Escribí el mensaje..." required></textarea>
 
-        <div class="actions" style="margin-top:10px">
+        <div class="row3">
+          <div>
+            <label for="destino">Destino</label>
+            <select id="destino">
+              <option value="todos">Todos</option>
+              <option value="sede">Por sede</option>
+              <option value="mora">Falta de pago (no incluye becadas/os)</option>
+            </select>
+            <div id="sedesBox" class="chips" style="display:none">
+              <label><input type="checkbox" class="chkSede" value="craig"> Craig</label>
+              <label><input type="checkbox" class="chkSede" value="goyena"> Goyena</label>
+            </div>
+          </div>
+          <div>
+            <label for="cuando">Cuándo</label>
+            <select id="cuando">
+              <option value="ahora">Enviar ahora</option>
+              <option value="unica">Un día y hora</option>
+              <option value="mensual">Todos los meses</option>
+            </select>
+          </div>
+          <div>
+            <div id="boxUnica" style="display:none">
+              <label for="fechaHora">Día y hora</label>
+              <input type="datetime-local" id="fechaHora" />
+            </div>
+            <div id="boxMensual" style="display:none">
+              <label>Día del mes y hora</label>
+              <div style="display:flex; gap:8px; align-items:center">
+                <span>Día</span>
+                <input type="number" id="diaMes" min="1" max="31" value="11" style="width:80px" />
+                <span>a las</span>
+                <input type="time" id="horaMensual" value="10:00" />
+              </div>
+              <div class="muted" style="margin-top:4px">Si el mes no tiene ese día (ej. 31), sale el último día del mes.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="actions" style="margin-top:14px">
           <button class="btn" id="btnEnviar">Enviar</button>
           <button class="btn secondary" id="btnLimpiar" type="button">Limpiar</button>
         </div>
         <div id="msgForm" class="muted" style="margin-top:8px"></div>
       </section>
 
+      <!-- Programadas -->
+      <section class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center">
+          <h2>Programadas</h2>
+          <button id="btnRefrescarProg" class="btn secondary" type="button">Refrescar</button>
+        </div>
+        <table id="tabla-programadas">
+          <thead>
+            <tr>
+              <th>Cuándo</th>
+              <th>Título</th>
+              <th>Mensaje</th>
+              <th>Destino</th>
+              <th>Estado</th>
+              <th>Acciones</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </section>
+
       <!-- Historial -->
       <section class="card">
         <div style="display:flex; justify-content:space-between; align-items:center">
-          <h2>Historial</h2>
+          <h2>Historial (enviadas)</h2>
           <button id="btnRefrescar" class="btn secondary" type="button">Refrescar</button>
         </div>
         <table id="tabla-notificaciones">
@@ -144,6 +221,7 @@ body { margin:0; font-family:'Inter', sans-serif; background:linear-gradient(135
               <th>Fecha</th>
               <th>Título</th>
               <th>Mensaje</th>
+              <th>Destino</th>
               <th>Acciones</th>
             </tr>
           </thead>
@@ -167,90 +245,234 @@ body { margin:0; font-family:'Inter', sans-serif; background:linear-gradient(135
     }
     function toggleMenu(){ document.querySelector('.sidebar').classList.toggle('mostrar'); }
 
-    // Función de fetch con token
+    // Fetch con token; si la sesión venció, vuelve al login
     const nativeFetch = window.fetch.bind(window);
-    function fetchConToken(url, opts = {}){
+    async function fetchConToken(url, opts = {}){
       const token = localStorage.getItem('etnya_token') || '';
       const headers = { ...(opts.headers||{}), Authorization:`Bearer ${token}` };
-      return nativeFetch(url, { ...opts, headers });
+      const res = await nativeFetch(url, { ...opts, headers });
+      if (res.status === 401 || res.status === 403){
+        alert('Tu sesión expiró. Iniciá sesión nuevamente.');
+        cerrarSesion();
+        throw new Error('Sesión vencida');
+      }
+      return res;
     }
 
     const API_URL = "/notificaciones";
+    const $ = (id) => document.getElementById(id);
+    const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
 
-    // ===============================
-    // 🔹 Cargar notificaciones
-    // ===============================
-    async function cargarNotificaciones() {
-      const res = await fetchConToken(API_URL);
-      const data = await res.json();
-      const tbody = document.querySelector('#tabla-notificaciones tbody');
-      tbody.innerHTML = '';
+    function escapeHtml(s){ return String(s ?? '').replace(/[&<>"']/g, m=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m])); }
 
-      data.forEach(n => {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `
-          <td>${new Date(n.fecha).toLocaleString()}</td>
-          <td>${n.titulo}</td>
-          <td>${n.mensaje}</td>
-          <td style="text-align:center;">
-            <button class="btn-eliminar" onclick="eliminarNotificacion(${n.id})">🗑️</button>
-          </td>
-        `;
-        tbody.appendChild(tr);
-      });
+    function sedesTexto(sedes){
+      const arr = Array.isArray(sedes) ? sedes : String(sedes||'').replace(/[{}"]/g,'').split(',').filter(Boolean);
+      return arr.map(s => s.charAt(0).toUpperCase() + s.slice(1)).join(', ');
+    }
+    function destinoHtml(n){
+      const d = n.destino || 'todos';
+      if (d === 'mora') return '<span class="pill mora">Falta de pago</span>';
+      if (d === 'sede') return `<span class="pill">Sede: ${escapeHtml(sedesTexto(n.sedes) || '—')}</span>`;
+      return '<span class="pill">Todos</span>';
     }
 
-    // ===============================
-    // 🔹 Eliminar notificación
-    // ===============================
-    async function eliminarNotificacion(id) {
-      if (!confirm("¿Seguro que querés eliminar esta notificación?")) return;
+    // ===== Formulario: mostrar/ocultar campos =====
+    function actualizarFormulario(){
+      $('sedesBox').style.display = $('destino').value === 'sede' ? 'flex' : 'none';
+      const c = $('cuando').value;
+      $('boxUnica').style.display   = c === 'unica'   ? 'block' : 'none';
+      $('boxMensual').style.display = c === 'mensual' ? 'block' : 'none';
+      $('btnEnviar').textContent = c === 'ahora' ? 'Enviar' : 'Programar';
+    }
+    $('destino').addEventListener('change', actualizarFormulario);
+    $('cuando').addEventListener('change', actualizarFormulario);
 
+    function limpiar(){
+      $('titulo').value=''; $('mensaje').value='';
+      $('destino').value='todos'; $('cuando').value='ahora';
+      $('fechaHora').value=''; $('diaMes').value='11'; $('horaMensual').value='10:00';
+      document.querySelectorAll('.chkSede').forEach(c => c.checked=false);
+      $('msgForm').textContent='';
+      actualizarFormulario();
+    }
+
+    // ===== Historial =====
+    async function cargarNotificaciones() {
+      const tbody = document.querySelector('#tabla-notificaciones tbody');
+      try{
+        const res = await fetchConToken(API_URL);
+        const data = await res.json();
+        tbody.innerHTML = '';
+        if (!Array.isArray(data) || !data.length){
+          tbody.innerHTML = '<tr><td colspan="5" class="muted">Todavía no se envió ninguna notificación.</td></tr>';
+          return;
+        }
+        data.forEach(n => {
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>${new Date(n.fecha).toLocaleString('es-AR')}</td>
+            <td>${escapeHtml(n.titulo)}</td>
+            <td>${escapeHtml(n.mensaje)}</td>
+            <td>${destinoHtml(n)}</td>
+            <td class="acciones">
+              <button class="btn-eliminar" onclick="eliminarNotificacion(${n.id})">🗑️</button>
+            </td>`;
+          tbody.appendChild(tr);
+        });
+      }catch(e){
+        console.error(e);
+        tbody.innerHTML = '<tr><td colspan="5" class="muted">⚠️ No se pudo cargar el historial.</td></tr>';
+      }
+    }
+
+    async function eliminarNotificacion(id) {
+      if (!confirm("¿Seguro que querés eliminar esta notificación del historial?")) return;
       try {
         const res = await fetchConToken(`${API_URL}/${id}`, { method: 'DELETE' });
         const data = await res.json();
-        if (data.ok) {
-          alert("✅ Notificación eliminada correctamente.");
-          cargarNotificaciones();
-        } else {
-          alert("⚠️ " + (data.error || "No se pudo eliminar."));
-        }
+        if (data.ok) cargarNotificaciones();
+        else alert("⚠️ " + (data.error || "No se pudo eliminar."));
       } catch (error) {
-        console.error("❌ Error al eliminar notificación:", error);
-        alert("Error al intentar eliminar la notificación.");
+        console.error(error);
       }
     }
 
-    // ===============================
-    // 🔹 Enviar notificación
-    // ===============================
-    document.getElementById("btnEnviar").addEventListener("click", async ()=>{
-      const titulo = document.getElementById("titulo").value.trim();
-      const mensaje = document.getElementById("mensaje").value.trim();
-      if (!titulo || !mensaje){ alert("Completá todos los campos."); return; }
+    // ===== Programadas =====
+    function cuandoTexto(p){
+      if (p.tipo === 'mensual') return `Todos los meses, día ${p.dia_mes} a las ${p.hora} hs`;
+      if (!p.fecha_hora) return '—';
+      const [f, h] = p.fecha_hora.split('T');
+      const [y, m, d] = f.split('-');
+      return `${+d} de ${MESES[+m - 1]} ${y}, ${h} hs`;
+    }
+    function estadoHtml(p){
+      if (p.tipo === 'unica' && p.enviada_en) return '<span class="pill off">Enviada</span>';
+      if (!p.activa) return '<span class="pill off">Pausada</span>';
+      if (p.tipo === 'mensual' && p.ultimo_mes){
+        const [y, m] = p.ultimo_mes.split('-');
+        return `<span class="pill">Activa</span><div class="muted" style="margin-top:4px">Último envío/saltado: ${MESES[+m-1]} ${y}</div>`;
+      }
+      return '<span class="pill">Activa</span>';
+    }
 
-      const res = await fetchConToken(API_URL + "/enviar", {
-        method:"POST",
-        headers:{ "Content-Type":"application/json" },
-        body:JSON.stringify({ titulo, mensaje })
-      });
-      const data = await res.json();
-      if (res.ok){
-        alert("✅ Notificación enviada correctamente.");
-        document.getElementById("titulo").value='';
-        document.getElementById("mensaje").value='';
-        cargarNotificaciones();
-      }else{
-        alert("❌ Error: "+(data.error||"No se pudo enviar."));
+    async function cargarProgramadas(){
+      const tbody = document.querySelector('#tabla-programadas tbody');
+      try{
+        const res = await fetchConToken(API_URL + '/programadas');
+        const data = await res.json();
+        tbody.innerHTML = '';
+        if (!Array.isArray(data) || !data.length){
+          tbody.innerHTML = '<tr><td colspan="6" class="muted">No hay notificaciones programadas.</td></tr>';
+          return;
+        }
+        data.forEach(p => {
+          const enviadaUnica = p.tipo === 'unica' && p.enviada_en;
+          const tr = document.createElement('tr');
+          tr.innerHTML = `
+            <td>${escapeHtml(cuandoTexto(p))}</td>
+            <td>${escapeHtml(p.titulo)}</td>
+            <td>${escapeHtml(p.mensaje)}</td>
+            <td>${destinoHtml(p)}</td>
+            <td>${estadoHtml(p)}</td>
+            <td class="acciones">
+              ${enviadaUnica ? '' : `<button class="btn-mini" onclick="toggleProgramada(${p.id}, ${!p.activa})">${p.activa ? '⏸ Pausar' : '▶ Activar'}</button>`}
+              <button class="btn-eliminar" onclick="eliminarProgramada(${p.id})">🗑️</button>
+            </td>`;
+          tbody.appendChild(tr);
+        });
+      }catch(e){
+        console.error(e);
+        tbody.innerHTML = '<tr><td colspan="6" class="muted">⚠️ No se pudieron cargar las programadas.</td></tr>';
+      }
+    }
+
+    async function toggleProgramada(id, activa){
+      try{
+        const res = await fetchConToken(`${API_URL}/programadas/${id}`, {
+          method:'PATCH', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({ activa })
+        });
+        if (!res.ok) alert('No se pudo actualizar.');
+        cargarProgramadas();
+      }catch(e){ console.error(e); }
+    }
+
+    async function eliminarProgramada(id){
+      if (!confirm('¿Eliminar esta notificación programada? No se va a enviar más.')) return;
+      try{
+        const res = await fetchConToken(`${API_URL}/programadas/${id}`, { method:'DELETE' });
+        if (!res.ok) alert('No se pudo eliminar.');
+        cargarProgramadas();
+      }catch(e){ console.error(e); }
+    }
+
+    // ===== Enviar / Programar =====
+    $('btnEnviar').addEventListener('click', async ()=>{
+      const titulo = $('titulo').value.trim();
+      const mensaje = $('mensaje').value.trim();
+      const destino = $('destino').value;
+      const cuando = $('cuando').value;
+      const sedes = [...document.querySelectorAll('.chkSede:checked')].map(c => c.value);
+
+      if (!titulo || !mensaje){ alert('Completá el título y el mensaje.'); return; }
+      if (destino === 'sede' && !sedes.length){ alert('Elegí al menos una sede.'); return; }
+
+      const body = { titulo, mensaje, destino, sedes };
+      let url = API_URL + '/enviar';
+      let confirmacion = '';
+
+      if (cuando === 'unica'){
+        if (!$('fechaHora').value){ alert('Elegí el día y la hora.'); return; }
+        url = API_URL + '/programadas';
+        Object.assign(body, { tipo:'unica', fecha_hora: $('fechaHora').value });
+      } else if (cuando === 'mensual'){
+        const dia = parseInt($('diaMes').value, 10);
+        if (!(dia >= 1 && dia <= 31)){ alert('El día tiene que ser entre 1 y 31.'); return; }
+        if (!$('horaMensual').value){ alert('Elegí la hora.'); return; }
+        url = API_URL + '/programadas';
+        Object.assign(body, { tipo:'mensual', dia_mes: dia, hora: $('horaMensual').value });
+      } else {
+        const a = destino === 'mora' ? 'las socias con falta de pago'
+                : destino === 'sede' ? `las socias de ${sedesTexto(sedes)}`
+                : 'todas las socias';
+        confirmacion = `¿Enviar ahora la notificación a ${a}?`;
+      }
+      if (confirmacion && !confirm(confirmacion)) return;
+
+      $('btnEnviar').disabled = true;
+      try{
+        const res = await fetchConToken(url, {
+          method:'POST', headers:{ 'Content-Type':'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await res.json();
+        if (!res.ok){ alert('❌ ' + (data.error || 'No se pudo guardar.')); return; }
+
+        if (cuando === 'ahora'){
+          const e = data.envio || {};
+          const detalle = typeof e.enviados === 'number' ? ` (${e.enviados} de ${e.total} celulares)` : '';
+          alert('✅ Notificación enviada' + detalle + '.');
+          cargarNotificaciones();
+        } else {
+          alert('✅ Notificación programada.' + (data.aviso ? '\n' + data.aviso : ''));
+          cargarProgramadas();
+        }
+        limpiar();
+      }catch(e){
+        console.error(e);
+      }finally{
+        $('btnEnviar').disabled = false;
       }
     });
 
-    document.getElementById("btnLimpiar").addEventListener("click", ()=>{
-      document.getElementById("titulo").value='';
-      document.getElementById("mensaje").value='';
+    $('btnLimpiar').addEventListener('click', limpiar);
+    $('btnRefrescar').addEventListener('click', cargarNotificaciones);
+    $('btnRefrescarProg').addEventListener('click', cargarProgramadas);
+    document.addEventListener('DOMContentLoaded', ()=>{
+      actualizarFormulario();
+      cargarProgramadas();
+      cargarNotificaciones();
     });
-    document.getElementById("btnRefrescar").addEventListener("click", cargarNotificaciones);
-    document.addEventListener("DOMContentLoaded", cargarNotificaciones);
   </script>
 </body>
 </html>

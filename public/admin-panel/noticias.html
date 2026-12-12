@@ -162,9 +162,16 @@
             <select id="destino">
               <option value="todos">Todos</option>
               <option value="sede">Por sede</option>
+              <option value="mora">Falta de pago (no incluye becadas/os)</option>
             </select>
           </div>
-          <div></div>
+          <div>
+            <label>&nbsp;</label>
+            <label style="display:flex; align-items:center; gap:8px; font-weight:400; margin:0; padding-top:10px">
+              <input type="checkbox" id="notificar" checked />
+              Avisar con una notificación al celular
+            </label>
+          </div>
         </div>
 
         <div id="sedesBox" style="display:none">
@@ -243,6 +250,7 @@
           <select id="edit_destino">
             <option value="todos">Todos</option>
             <option value="sede">Por sede</option>
+            <option value="mora">Falta de pago (no incluye becadas/os)</option>
           </select>
         </div>
         <div></div>
@@ -384,6 +392,7 @@
       items.forEach(n=>{
         const tr=document.createElement('tr');
         const sedesTxt = (n.destino==='todos') ? '<span class="pill">Todos</span>' :
+          (n.destino==='mora') ? '<span class="pill" style="background:#fdecea;border-color:#f5c6c0;color:#b03a2e">Falta de pago</span>' :
           (Array.isArray(n.sedes)&&n.sedes.length ? n.sedes.join(', ') : '—');
         const catTxt = n.categoria_nombre
           ? `<span class="pill" style="background:${n.categoria_color||'#f0f0f0'}22;border-color:${n.categoria_color||'#e3e3e3'};color:#444">${escapeHtml(n.categoria_nombre)}</span>`
@@ -444,13 +453,23 @@
       fd.append('destino', dest);
       if (sedes) fd.append('sedes', JSON.stringify(sedes));
       if (img) fd.append('imagen', img);
+      const avisar = document.getElementById('notificar').checked;
+      fd.append('notificar', avisar ? 'true' : 'false');
 
       btnCrear.disabled=true;
       const r = await API.crear(fd);
       btnCrear.disabled=false;
 
       if (!r.ok){ const e = await safeErr(r); msgForm.textContent='Error: '+e; return; }
-      msgForm.textContent='Publicado ✔️';
+      let detalle = '';
+      try {
+        const j = await r.json();
+        const e = j && j.envio;
+        if (e && typeof e.enviados === 'number') detalle = ` · notificación enviada a ${e.enviados} celulares`;
+        else if (e && e.enviados === 'todas') detalle = ' · notificación enviada a todas';
+        else if (e && e.error) detalle = ' · (no se pudo enviar la notificación)';
+      } catch (_) {}
+      msgForm.textContent='Publicado ✔️' + detalle;
       limpiarForm();
       cargar();
     });
@@ -461,6 +480,7 @@
       categoriaSel.value='';
       vistaPrevia.value='';
       destino.value='todos';
+      document.getElementById('notificar').checked = true;
       document.getElementById('imagen').value='';
       Array.from(sedesSel.options).forEach(o=>o.selected=false);
       toggleSedes(destino, sedesBox);

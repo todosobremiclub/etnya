@@ -73,6 +73,65 @@ const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
     `);
     await pool.query(`CREATE UNIQUE INDEX IF NOT EXISTS uq_no_clases ON no_clases(sede, dow, hora)`);
 
+    // notificaciones: destino (todos / sede / mora = falta de pago)
+    await pool.query(`ALTER TABLE notificaciones ADD COLUMN IF NOT EXISTS destino TEXT NOT NULL DEFAULT 'todos'`);
+    await pool.query(`ALTER TABLE notificaciones ADD COLUMN IF NOT EXISTS sedes TEXT[]`);
+
+    // noticias: permitir el destino 'mora' (si había un CHECK que solo
+    // aceptaba 'todos'/'sede', se quita; la validación queda en la ruta)
+    const { rows: checks } = await pool.query(`
+      SELECT conname FROM pg_constraint
+       WHERE conrelid = 'public.noticias'::regclass AND contype = 'c'
+         AND pg_get_constraintdef(oid) ILIKE '%destino%'
+    `);
+    for (const c of checks) {
+      await pool.query(`ALTER TABLE public.noticias DROP CONSTRAINT IF EXISTS "${c.conname}"`);
+    }
+
+    // notificaciones programadas (única o mensual)
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS notificaciones_programadas (
+        id          SERIAL PRIMARY KEY,
+        titulo      TEXT NOT NULL,
+        mensaje     TEXT NOT NULL,
+        destino     TEXT NOT NULL DEFAULT 'todos',
+        sedes       TEXT[],
+        tipo        TEXT NOT NULL CHECK (tipo IN ('unica', 'mensual')),
+        fecha_hora  TIMESTAMPTZ,            -- unica
+        dia_mes     INT CHECK (dia_mes BETWEEN 1 AND 31), -- mensual
+        hora        TIME,                   -- mensual (hora Argentina)
+        activa      BOOLEAN NOT NULL DEFAULT TRUE,
+        ultimo_mes  TEXT,                   -- mensual: 'YYYY-MM' del último envío
+        enviada_en  TIMESTAMPTZ,
+        creada_en   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    // Configuración interna (marcas de "esto ya se hizo una vez")
+    await pool.query(`CREATE TABLE IF NOT EXISTS app_config (clave TEXT PRIMARY KEY, valor TEXT)`);
+
+    // El aviso de mora del día 11 (antes fijo en scripts/avisosPago.js)
+    // pasa a ser una notificación programada editable desde el panel.
+    // Se crea una sola vez.
+    const { rowCount: yaSembrado } = await pool.query(
+      `SELECT 1 FROM app_config WHERE clave = 'seed_aviso_mora'`
+    );
+    if (!yaSembrado) {
+      const { yaPasoEsteMes, ahoraAR } = require('./scripts/notificacionesProgramadas');
+      const now = ahoraAR();
+      await pool.query(
+        `INSERT INTO notificaciones_programadas
+           (titulo, mensaje, destino, tipo, dia_mes, hora, ultimo_mes)
+         VALUES ($1, $2, 'mora', 'mensual', 11, '10:00', $3)`,
+        [
+          'Tenés un pago pendiente',
+          'Todavía no registramos el pago de este mes. ¡Te esperamos para regularizarlo!',
+          yaPasoEsteMes(11, '10:00', now) ? now.mes : null,
+        ]
+      );
+      await pool.query(`INSERT INTO app_config (clave, valor) VALUES ('seed_aviso_mora', 'ok')`);
+    }
+
     console.log('Migración: clases/no_clases listas (creadas/actualizadas si no existían).');
   } catch (err) {
     console.error('Error en migración automática:', err);
@@ -82,8 +141,10 @@ const JWT_ADMIN_SECRET = process.env.JWT_ADMIN_SECRET || 'cambia-esto';
 // ===== Recordatorio push 1 hora antes de cada clase =====
 require('./scripts/recordatorios').iniciarRecordatorios();
 
-// ===== Aviso push a las socias en mora (día 11) =====
-require('./scripts/avisosPago').iniciarAvisosPago();
+// ===== Notificaciones programadas (únicas y mensuales) =====
+// Incluye el aviso de falta de pago del día 11, que antes estaba fijo en
+// scripts/avisosPago.js (ese archivo queda sin uso).
+require('./scripts/notificacionesProgramadas').iniciarNotificacionesProgramadas();
 
 // ===== Extensión automática de la agenda (clases fijas hasta el 31/12 del año siguiente) =====
 require('./scripts/extenderAgenda').iniciarExtensionAgenda();

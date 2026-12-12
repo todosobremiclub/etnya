@@ -5,6 +5,12 @@ const multer = require('multer');
 const db = require('../db'); // antes: ../config/db
 const verificarToken = require('../middleware/verificarToken'); // antes: ../middlewares/verificarToken
 const subirImagen = require('../utils/subirAFirebase'); // (si aún no tenés este archivo, decime y te lo paso)
+const jwt = require('jsonwebtoken');
+const { enviarPush, datosAlumna, corresponde } = require('../utils/notificar');
+
+// Destinos válidos: todos, por sede, o socias con falta de pago
+// (nunca incluye becadas/os — ver utils/notificar.js)
+const DESTINOS_NOTICIA = ['todos', 'sede', 'mora'];
 
 // ---------- Multer (memoria) con validaciones ----------
 const upload = multer({
@@ -153,8 +159,8 @@ router.post('/', verificarToken, upload.single('imagen'), async (req, res) => {
     if (!titulo || !texto || !destino) {
       return res.status(400).json({ error: 'Faltan datos obligatorios: titulo, texto, destino' });
     }
-    if (!['todos', 'sede'].includes(destino)) {
-      return res.status(400).json({ error: 'destino inválido (use "todos" o "sede")' });
+    if (!DESTINOS_NOTICIA.includes(destino)) {
+      return res.status(400).json({ error: 'destino inválido (use "todos", "sede" o "mora")' });
     }
     if (!categoriaId) {
       return res.status(400).json({ error: 'Falta la categoría' });
@@ -168,13 +174,29 @@ router.post('/', verificarToken, upload.single('imagen'), async (req, res) => {
       imagen_url = subida.url;
     }
 
-    await db.query(
+    const vistaPrevia = (vista_previa || '').toString().trim() || null;
+    const { rows: creada } = await db.query(
       `INSERT INTO public.noticias (titulo, texto, vista_previa, imagen_url, destino, sedes, categoria_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [titulo, texto, (vista_previa || '').toString().trim() || null, imagen_url, destino, sedesArr, categoriaId]
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id`,
+      [titulo, texto, vistaPrevia, imagen_url, destino, sedesArr, categoriaId]
     );
 
-    res.json({ mensaje: 'Noticia creada' });
+    // Push a las socias que les corresponde la noticia (salvo que en el
+    // panel se haya destildado "Avisar con una notificación").
+    let envio = null;
+    if (String(req.body.notificar ?? 'true') !== 'false') {
+      const resumen = vistaPrevia || texto.toString().trim();
+      envio = await enviarPush({
+        titulo: `📰 ${titulo}`,
+        cuerpo: resumen.length > 140 ? resumen.slice(0, 137) + '...' : resumen,
+        destino,
+        sedes: sedesArr || [],
+        data: { tipo: 'noticia', noticia_id: creada[0]?.id ?? '' },
+      });
+    }
+
+    res.json({ mensaje: 'Noticia creada', envio });
   } catch (err) {
     console.error('POST /noticias error:', err);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -197,40 +219,32 @@ router.get('/', verificarToken, async (_req, res) => {
 // =====================================================
 router.get('/para-app', async (req, res) => {
   try {
-    // Normalizar sede del parámetro
-    const sedeRaw = (req.query.sede || '').toString().trim().toLowerCase();
-    let sede = '';
-    if (sedeRaw.includes('craig')) sede = 'craig';
-    else if (sedeRaw.includes('goyena')) sede = 'goyena';
-
-    console.log('📰 /para-app -> sede solicitada:', sede || '(todas)');
-
-    // Base query: todas las noticias "para todos"
-    let query = `
-      ${SELECT_NOTICIA}
-      WHERE n.destino = 'todos'
-    `;
-    const params = [];
-
-    // Agregar filtro por sede si corresponde
-    if (sede) {
-      query += `
-        OR (
-          n.destino = 'sede' AND (
-            -- para text[] válido
-            (ARRAY[$1] && n.sedes)
-            -- para texto plano en caso de sedes mal tipeadas
-            OR n.sedes::text ILIKE '%' || $1 || '%'
-          )
-        )
-      `;
-      params.push(sede);
+    // Si la app manda el token de la socia, filtramos con sus datos reales
+    // (sede y si está en falta de pago). Versiones viejas de la app no lo
+    // mandan: en ese caso se usa la sede del parámetro y nunca se muestran
+    // las noticias de "falta de pago".
+    let alumna = null;
+    try {
+      const auth = req.headers.authorization || '';
+      const token = auth.startsWith('Bearer ') ? auth.slice(7) : null;
+      if (token) {
+        const payload = jwt.verify(token, process.env.JWT_SECRET || 'cambia-esto');
+        if (payload?.uid) alumna = await datosAlumna(payload.uid);
+      }
+    } catch (_) {
+      alumna = null; // token inválido/vencido: seguimos como versión vieja
     }
 
-    query += ' ORDER BY n.fecha DESC LIMIT 100;';
+    const sedeRaw = (req.query.sede || '').toString().trim().toLowerCase();
+    let sedeParam = '';
+    if (sedeRaw.includes('craig')) sedeParam = 'craig';
+    else if (sedeRaw.includes('goyena')) sedeParam = 'goyena';
 
-    const { rows } = await db.query(query, params);
-    res.json(rows);
+    const quien = alumna || { sede: sedeParam, enMora: false };
+    console.log('📰 /para-app ->', alumna ? `socia (sede ${quien.sede}, mora ${quien.enMora})` : `sin token (sede ${sedeParam || 'todas'})`);
+
+    const { rows } = await db.query(`${SELECT_NOTICIA} ORDER BY n.fecha DESC LIMIT 200`);
+    res.json(rows.filter(n => corresponde(n, quien)).slice(0, 100));
   } catch (err) {
     console.error('❌ GET /noticias/para-app error:', err);
     res.status(500).json({ error: 'No se pudieron obtener las noticias' });
@@ -260,8 +274,8 @@ router.put('/:id', verificarToken, upload.single('imagen'), async (req, res) => 
     if (!titulo || !texto || !destino) {
       return res.status(400).json({ error: 'Faltan datos obligatorios: titulo, texto, destino' });
     }
-    if (!['todos', 'sede'].includes(destino)) {
-      return res.status(400).json({ error: 'destino inválido (use "todos" o "sede")' });
+    if (!DESTINOS_NOTICIA.includes(destino)) {
+      return res.status(400).json({ error: 'destino inválido (use "todos", "sede" o "mora")' });
     }
     if (!categoriaId) {
       return res.status(400).json({ error: 'Falta la categoría' });
